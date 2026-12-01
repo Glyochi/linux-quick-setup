@@ -14,8 +14,9 @@
 - `Dockerfile` / `.dockerignore`: reusable image that ships the pinned Neovim + Pi environment plus a `/linux-quick-setup` git checkout for in-container editing.
 - `docker/entrypoint.sh`: container entrypoint; pull-only refresh of the baked Pi config and the `/linux-quick-setup` checkout (fast-forward, else reset to the remote) then exec. `PI_SYNC_REHYDRATE=0` and `LQS_SYNC_REHYDRATE=0` disable one refresh each, `PI_SYNC_BRANCH`/`LQS_SYNC_BRANCH` pick the branch (both default `main`), and `PI_SYNC_FETCH_TIMEOUT` bounds both fetches.
 - `docker/setup-git-auth.sh`: in-container helper that stores GitHub HTTPS credentials (`~/.git-credentials`) and the commit identity so pushes from `/linux-quick-setup` work.
-- `docker-compose.yaml`: brings up the image with the code mounted at `/workspace` and Pi state in named volumes. For GUI windows it forwards `DISPLAY`, mounts `/tmp/.X11-unix` read-only, and forces Qt's `xcb` backend (XWayland on Wayland hosts). The Dockerfile includes common OpenCV/Qt runtime libraries, not OpenCV itself; README.md documents host packages, `xhost +local:`, and an `imshow` smoke test.
-- `run_container.sh`: launcher for the Compose service; accepts `[path] [container-name] [command...]` (not `CODE_DIR`/`CONTAINER_NAME` env inputs), defaults the name to the normalized path basename (default path: Compose file directory), uses a separate Compose project/Pi volumes per name, starts it detached (`docker compose up -d`, `BUILD=1` adds `--build`) and opens a shell with `docker compose exec dev`. Different names coexist; the same name reattaches. Kitty's TERM is mapped to xterm-256color for exec; other terminals are unchanged. The container survives a lost connection and `Ctrl+P` reaches it (exec bypasses docker's detach-key proxy).
+- `docker/migrate-pi-auth.mjs`: launcher-fed Node helper run inside the service image; validates and atomically copies a previous volume's `auth.json` into shared auth without overwriting an existing file or logging credentials. The old volume is mounted read-only.
+- `docker-compose.yaml`: brings up the image with the code mounted at `/workspace`, per-project Pi sessions/state, and shared provider auth in the external `linux-quick-setup-pi-auth` volume (`PI_AUTH_VOLUME` overrides the name). For GUI windows it forwards `DISPLAY`, mounts `/tmp/.X11-unix` read-only, and forces Qt's `xcb` backend (XWayland on Wayland hosts). The Dockerfile includes common OpenCV/Qt runtime libraries, not OpenCV itself; README.md documents host packages, `xhost +local:`, and an `imshow` smoke test.
+- `run_container.sh`: launcher for the Compose service; accepts `[path] [container-name] [command...]` (not `CODE_DIR`/`CONTAINER_NAME` env inputs), defaults the name to the normalized path basename (default path: Compose file directory), uses a separate Compose project and sessions/state per name but shares provider auth, creates the external auth volume automatically (honoring Compose's `.env`), migrates the current project's old auth volume or the old direct-Compose default without overwriting shared credentials (`PI_AUTH_MIGRATE_FROM` selects a source or `none`; custom auth volumes do not auto-migrate), starts it detached (`docker compose up -d`, `BUILD=1` adds `--build`) and opens a shell with `docker compose exec dev`. Different names coexist; the same name reattaches. Kitty's TERM is mapped to xterm-256color for exec; other terminals are unchanged. The container survives a lost connection and `Ctrl+P` reaches it (exec bypasses docker's detach-key proxy).
 - `.github/workflows/build-image.yml`: manual workflow that builds and publishes the image to GHCR.
 - `docs/plans/**`: implementation plans and progress logs.
 - `utils.sh`: shared Bash helpers (array/string/file helpers, logging, parsing).
@@ -47,6 +48,7 @@
 - nvim-tree / nvim-web-devicons icons are Nerd Font Private Use Area glyphs, so the machine running the terminal needs **Hack Nerd Font** installed and selected; the image cannot supply fonts. An icon shown as `_` is the locale issue above, tofu boxes mean the font is missing.
 - Pi extension versions are pinned in the config repo's `~/.pi/agent/settings.json`; the image seeds `~/.pi/agent/npm` from it read-only, and the container resets to the remote config when histories diverge.
 - The image's non-root `dev` user has passwordless `sudo` (`/etc/sudoers.d/dev`) for runtime package installs; those are ephemeral, and the reproducible path is to rebuild the image.
+- Shared auth assumes the same `dev` UID/GID across images. `docker compose down -v` preserves the external auth volume but deletes project sessions/state. Stop Pi before migrating OAuth credentials; recreate old containers before resuming them. Pi 1.0.0's `auth.json` symlink leaves its lock container-local, so concurrent cross-container token updates can race; this repo does not patch Pi's locking.
 
 ## Build, Lint, and Test Commands
 
@@ -68,9 +70,12 @@
     - `bash run_container.sh /projects/app '' nvim`
     - `bash run_container.sh /projects/app myapp`
     - `BUILD=1 bash run_container.sh`
+    - `PI_AUTH_VOLUME=work-pi-auth bash run_container.sh /projects/work` (separate account)
+    - `PI_AUTH_MIGRATE_FROM=oldproject_pi-auth bash run_container.sh /projects/app` (copy an old login only if shared auth does not exist)
   - In-container repo for editing/pushing (nvim config symlinks point here):
     - `/linux-quick-setup` (git checkout; run `setup-git-auth` or set `GIT_USER_NAME`/`GIT_USER_EMAIL` and `GITHUB_TOKEN` to commit and push)
   - Docker Compose (build + interactive shell; add `-e GITHUB_TOKEN` only for a private config repo):
+    - Before direct Compose `up`/`run`, create the external auth volume once: `docker volume create linux-quick-setup-pi-auth` (use the selected name if `PI_AUTH_VOLUME` is overridden, including in `.env`; the launcher does this automatically).
     - `docker compose up --build`
   - Docker Compose one-off command:
     - `docker compose run --rm dev nvim`
@@ -83,11 +88,13 @@
 
 ### Lint / Static Checks
 - Bash syntax check (all scripts):
-  - `bash -n back_bone.sh utils.sh install_things.sh install_pi.sh install_pi_learn.sh remove_pi.sh remove_things.sh run_container.sh docker/entrypoint.sh docker/setup-git-auth.sh tests/install_pi_learn.sh`
+  - `bash -n back_bone.sh utils.sh install_things.sh install_pi.sh install_pi_learn.sh remove_pi.sh remove_things.sh run_container.sh docker/entrypoint.sh docker/setup-git-auth.sh tests/install_pi_learn.sh tests/run_container.sh`
+- Node syntax check (migration helper):
+  - `node --check docker/migrate-pi-auth.mjs`
 - Bash syntax check (single script):
   - `bash -n utils.sh`
 - ShellCheck (all scripts, when installed):
-  - `shellcheck back_bone.sh utils.sh install_things.sh install_pi.sh install_pi_learn.sh remove_pi.sh remove_things.sh run_container.sh docker/entrypoint.sh docker/setup-git-auth.sh tests/install_pi_learn.sh`
+  - `shellcheck back_bone.sh utils.sh install_things.sh install_pi.sh install_pi_learn.sh remove_pi.sh remove_things.sh run_container.sh docker/entrypoint.sh docker/setup-git-auth.sh tests/install_pi_learn.sh tests/run_container.sh`
 - ShellCheck (single script):
   - `shellcheck install_things.sh`
 - Lua parse smoke check (single file):
@@ -103,6 +110,7 @@
 ### Test Status
 - There is no unified automated test suite in this setup repo. Minimum verification is syntax/lint plus targeted runtime/script checks.
 - Focused installer smoke: `bash tests/install_pi_learn.sh` (mocks npm/apt/sudo; no network or host package changes). This is the complete single-file Bash test; the Docker build runs it.
+- Shared auth/launcher smoke: `bash tests/run_container.sh` (Bash + Node, mocks Docker; no daemon, network, real volumes or credentials). Covers source selection, `.env`/shell overrides, separate-account isolation, no-overwrite/atomic migration, failures and existing launcher flags. This focused test is manual, not a Docker build gate. Real-Docker verification: launch two disposable projects with a test `PI_AUTH_VOLUME`, confirm identical auth mount names and distinct sessions/state mounts via `docker inspect --format '{{json .Mounts}}' <container>`, then `docker compose -p <test-project> down -v` and verify `docker volume inspect <test-auth-volume>` still succeeds. Do not use real credentials in smoke tests.
 - The toolkit uses the shared `learn` prefix: `/learn-*` commands, `/skill:learn-*` skills, `learn_*` extension tools, and `learn.*` agents. Naming regressions (including legacy log compatibility) are covered by the config-repo suite.
 - The separate synced Pi config has native `node:test` learning tests under `~/.pi/agent/extensions/learn/tests/` (Node.js 22.19+ and npm-installed Pi required; no model/API calls):
   - Full unit/runtime suite: `npm test --prefix ~/.pi/agent/extensions/learn`
@@ -217,4 +225,4 @@
 ## Known Gaps
 - CI exists only to publish the Docker image (`.github/workflows/build-image.yml`, manual trigger). Its build gate covers the learning installer and, when present in the synced config, learning runtime/render tests; other Bash/Lua scripts have no CI.
 - No standardized formatter config for Bash/Lua is present.
-- No unified repository-wide test suite exists; the learning integration has the focused Bash and separate config-repo Node checks documented above.
+- No unified repository-wide test suite exists; the learning integration and shared-auth launcher have the focused checks documented above.

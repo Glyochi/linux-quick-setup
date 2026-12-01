@@ -340,6 +340,7 @@ To commit and push from inside the container, provide the token (for auth) and
 an identity:
 
 ```bash
+docker volume create linux-quick-setup-pi-auth  # once; run_container.sh does this automatically
 docker compose run --rm -it \
   -e GITHUB_TOKEN -e GIT_USER_NAME="You" -e GIT_USER_EMAIL=you@example.com dev bash -l
 # inside the container:
@@ -397,6 +398,7 @@ docker run --rm -it -v "$PWD:/workspace" ghcr.io/glyochi/linux-quick-setup:lates
 With Compose, pull the published image instead of building locally:
 
 ```bash
+docker volume create linux-quick-setup-pi-auth  # once; external auth volume
 docker compose pull && docker compose up --no-build
 ```
 
@@ -415,9 +417,10 @@ bash run_container.sh /projects/app myapp nvim         # one-off command
 bash run_container.sh /projects/app '' tmux new -As main # default name + command
 ```
 
-It is the equivalent of:
+For a fresh setup it is the equivalent of (the launcher also migrates old logins):
 
 ```bash
+docker volume create linux-quick-setup-pi-auth
 CONTAINER_NAME=mytool CODE_DIR=/path/to/mytool docker compose -p mytool up -d
 docker compose -p mytool exec dev bash -l
 ```
@@ -443,9 +446,10 @@ argument to use the default name when supplying a command.
 Each container name gets its own Compose project, so different names can run
 concurrently without replacing each other. Project names follow the container
 name; names containing uppercase letters or dots are normalized with a checksum
-suffix to keep them distinct. Pi sessions, state, and login volumes are separate
-per project; a new project may require a new Pi login. Existing volumes are not
-removed. Reusing a name reattaches to that container (changing its code path
+suffix to keep them distinct. Pi sessions and state remain separate per project;
+provider logins share the external `linux-quick-setup-pi-auth` volume. Log in once
+and other projects reuse those credentials automatically. Existing volumes are
+not removed. Reusing a name reattaches to that container (changing its code path
 recreates that same container). Folders with the same basename need explicit,
 distinct names:
 
@@ -475,9 +479,12 @@ docker run --rm -it --detach-keys="ctrl-^,ctrl-^" \
 ## Docker Compose
 
 `docker-compose.yaml` wraps the same image, mounting the code at `/workspace`
-and keeping Pi sessions and machine state in named volumes:
+and keeping Pi sessions and machine state in per-project named volumes. Provider
+auth uses a shared **external** volume, which direct Compose calls must create
+first (the launcher creates it automatically):
 
 ```bash
+docker volume create linux-quick-setup-pi-auth  # once; safe to repeat
 docker compose up --build
 # one-off:
 docker compose run --rm dev nvim
@@ -485,9 +492,73 @@ docker compose run --rm dev nvim
 
 Override `CODE_DIR`, `BASE_IMAGE`, `IMAGE_TAG`, `TMUX_VERSION`, `PI_SYNC_REF`,
 `DEV_UID`/`DEV_GID`, `PI_SYNC_REHYDRATE`, `LQS_SYNC_BRANCH`, or
-`LQS_SYNC_REHYDRATE` through the environment or a `.env` file. The Pi login persists in the `pi-auth` volume, so `pi` stays signed in
-across runs — run `/login` once. To reuse an existing host login instead, follow
-the commented volume in `docker-compose.yaml`.
+`LQS_SYNC_REHYDRATE` through the environment or a `.env` file. To reuse an existing
+host login instead of the shared volume, follow the commented bind mount in
+`docker-compose.yaml`.
+
+### Shared Pi authentication
+
+Only provider credentials saved in Pi's `auth.json` are shared. Sessions and
+machine state are still per-project, and GitHub push credentials are unchanged.
+The entrypoint links `~/.pi/agent/auth.json` into the shared volume mounted at
+`~/.pi/agent/auth`. Container recreation and ordinary `docker compose down`
+preserve it. Because the volume is **external**, even `docker compose down -v`
+leaves it intact (that command still deletes the project's sessions and state).
+Explicit Docker volume deletion/pruning can still remove unused auth storage.
+
+**Upgrading existing containers:** exit running Pi processes before migrating
+OAuth logins, then rerun `bash run_container.sh` with your usual path/name. The
+launcher checks `<project>_pi-auth` first, then the old direct-Compose default
+`linux-quick-setup_pi-auth` if the project volume does not exist. It copies only
+`auth.json`, with permissions `600`, from a read-only source mount. It never
+removes the old volume or overwrites an existing shared `auth.json` (even `{}`).
+The source must contain a JSON object; an empty object or missing file requires
+`/login` once. The launcher may recreate the old container to change its mount,
+so save work outside persistent mounts first.
+
+If your previous login belongs to a different project, rerun that project's
+launcher first, or explicitly select its old volume:
+
+```bash
+docker volume ls
+PI_AUTH_MIGRATE_FROM=oldproject_pi-auth bash run_container.sh /projects/newapp
+```
+
+Set `PI_AUTH_MIGRATE_FROM=none` to skip migration. Migration uses the service's
+own image, with its normal user, no network, and no host mounts; share only
+between images using the same `dev` UID/GID. Old containers still using separate
+auth volumes should be recreated with the launcher before resuming Pi, so they
+do not refresh stale copies of the same OAuth login.
+
+For a separate account, choose another volume. Custom volumes start isolated
+(no automatic migration unless `PI_AUTH_MIGRATE_FROM` is explicitly set):
+
+```bash
+PI_AUTH_VOLUME=work-pi-auth bash run_container.sh /projects/work
+```
+
+`PI_AUTH_VOLUME` can also be set in Compose's `.env` file; the launcher reads
+Compose's resolved value. For direct Compose calls, create the selected volume
+name yourself before `up`/`run`. Direct Compose does not migrate old logins.
+To reuse an old volume in place instead of copying it, set `PI_AUTH_VOLUME` to
+that existing volume's name for every project that should share it.
+
+**Trust boundary:** all containers using the same auth volume can read/use its
+credentials, and logout/account changes affect all of them. This is local
+Docker storage, not encryption, a backup, or cross-machine synchronization.
+Environment-only API keys and ambient cloud credentials are not shared this way.
+
+**Concurrency caveat (Pi 1.0.0):** Pi locks beside `auth.json` without resolving
+its symlink, so these locks are container-local even though the credentials are
+shared. Simultaneous login/logout or OAuth token refreshes across containers can
+race. Avoid overlapping credential updates; if your provider's refresh flow
+conflicts, use separate auth volumes. This change does not patch Pi's locking.
+
+Focused tests (Docker stub and temporary dummy credentials; no daemon/network):
+
+```bash
+bash tests/run_container.sh
+```
 
 ## GUI windows / OpenCV `imshow` (Linux and Wayland)
 

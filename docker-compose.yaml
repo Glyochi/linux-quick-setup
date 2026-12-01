@@ -1,5 +1,6 @@
 # Bring up the linux-quick-setup container.
 #
+#   docker volume create "${PI_AUTH_VOLUME:-linux-quick-setup-pi-auth}" # once; launcher does this automatically
 #   docker compose up --build                            # build locally + interactive shell
 #   docker compose pull && docker compose up --no-build  # use the published image
 #   docker compose run --rm dev nvim                     # one-off command
@@ -10,7 +11,8 @@
 #
 # CONTAINER_NAME names the container (default: linux-quick-setup). The Compose
 # project defaults to linux-quick-setup for direct Compose calls. run_container.sh
-# instead sets a project per container name, isolating containers and Pi volumes.
+# instead sets a project per container name, isolating containers, sessions and
+# state. Provider authentication is shared through the external pi-auth volume.
 #
 # GITHUB_TOKEN is only needed when PI_SYNC_REPO points at a private repo.
 #
@@ -82,7 +84,7 @@ services:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
       - pi-sessions:/home/dev/.pi/agent/sessions
       - pi-state:/home/dev/.pi/agent/state
-      # The Pi login persists in this volume; no host file is required.
+      # Shared across projects; no host file is required. See PI_AUTH_VOLUME below.
       - pi-auth:/home/dev/.pi/agent/auth
       # To reuse an existing host login instead, comment the pi-auth line above
       # and uncomment this one. The host file must already exist (a missing path
@@ -102,6 +104,10 @@ volumes:
   pi-sessions:
   pi-state:
   pi-auth:
+    # A fixed name avoids Compose's per-project prefix. External keeps it safe
+    # from `docker compose down -v`; run_container.sh creates it if missing.
+    name: ${PI_AUTH_VOLUME:-linux-quick-setup-pi-auth}
+    external: true
 
 # Only used when building from a private PI_SYNC_REPO.
 secrets:
