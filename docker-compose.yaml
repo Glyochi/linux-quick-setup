@@ -61,6 +61,11 @@ services:
       TERM: ${TERM:-xterm-256color}
       # X11 on Linux, or XWayland on Wayland desktops. Host setup: README.md.
       DISPLAY: ${DISPLAY:-}
+      # Let terminal apps such as Pi use the native Wayland clipboard on Wayland
+      # hosts. The runtime dir contains the Wayland socket; X11 hosts leave this
+      # unset and continue using DISPLAY.
+      WAYLAND_DISPLAY: ${WAYLAND_DISPLAY:-}
+      XDG_RUNTIME_DIR: /tmp/host-runtime
       QT_QPA_PLATFORM: xcb
       # Keep this a literal, never ${LANG:-...}: tmux only treats a client as UTF-8 when the locale
       # contains "UTF-8", and a host LANG of C/POSIX would reintroduce the glyph mangling.
@@ -82,6 +87,9 @@ services:
     volumes:
       - ${CODE_DIR:-.}:/workspace
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      # Wayland clipboard access (wl-copy/wl-paste); XDG_RUNTIME_DIR is forwarded
+      # into the container at /tmp/host-runtime.
+      - ${XDG_RUNTIME_DIR:-/run/user/1000}:/tmp/host-runtime:ro
       - pi-sessions:/home/dev/.pi/agent/sessions
       - pi-state:/home/dev/.pi/agent/state
       # Shared across projects; no host file is required. See PI_AUTH_VOLUME below.

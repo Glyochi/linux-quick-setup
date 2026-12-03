@@ -58,16 +58,19 @@ Skills live in `~/.pi/agent/skills/` and load in every project.
 ## Opt-in learning / Obsidian
 
 The synced Pi config integrates [amosblomqvist/learn](https://github.com/amosblomqvist/learn):
-foundation-first teaching, graded quizzes, web verification, Mermaid/SVG makers,
-and optional Obsidian session notes. It retains the existing `pi-subagents` and
-collapsible rpiv `ask_user_question`; the teaching workflow **does not activate
-for normal coding explanations**. Toolkit commands/skills use `learn-`, extension
-tools use `learn_` (for example `learn_quiz`), and agents use `learn.`.
-The extension bundle lives in `~/.pi/agent/extensions/learn/`, and the visual skill
-is `/skill:learn-visualize`. Agents inherit your current model rather than
-requiring the author's providers. Use a vision-capable model for verified visuals.
+foundation-first teaching, graded quizzes, direct web verification, Mermaid/SVG
+rendering, and optional Obsidian session notes. One main agent does the work;
+there are no teaching helpers, subagents, or Ask/Plan/Build modes. It retains the
+collapsible rpiv `ask_user_question`; teaching **does not activate for normal
+coding explanations**. Toolkit commands/skills use `learn-`, and tools use `learn_`
+(for example `learn_quiz` and `learn_render_svg`). The extension lives in
+`~/.pi/agent/extensions/learn/`, and the visual skill is `/skill:learn-visualize`.
+Use a vision-capable model: the main agent must inspect rendered PNGs before
+publishing, not merely trust successful rendering. The current teaching pedagogy
+is retained; only the delegation/mode integration is simplified.
 
-After syncing the new config, run `/reload`, then `/learn-doctor` in Pi:
+After the overhaul syncs, restart Pi to unload removed extensions, then run
+`/learn-doctor`:
 
 ```text
 /learn-log /workspace/Notes/Lesson.md
@@ -77,9 +80,12 @@ After syncing the new config, run `/reload`, then `/learn-doctor` in Pi:
 The note must already exist. `/learn-log` appends an idempotent backfill without
 replacing existing prose; `/learn-unlog` stops it. Open that same note in Obsidian
 on the host: questions appear without their answers, then answers and feedback
-are added after submission. Makers save unique PNGs into `viz/` beside the note
-and embed them with Obsidian wikilinks. Without logging, output defaults to
-`<cwd>/viz`. Notes and images stay outside the synced config repository.
+are added after submission. The main agent directly authors, renders, inspects,
+and saves unique PNGs into `viz/` beside the note, embedding them with Obsidian
+wikilinks. Without logging, output defaults to `<cwd>/viz`. Notes and images stay
+outside the synced config repository. Logging mirrors the whole linked branch,
+including coding if mixed into it; use a separate conversation or unlink when
+that is unwanted.
 
 The vault must be mounted into the container, not merely named with a host-only
 path. For example, `bash run_container.sh "$HOME/ObsidianVault" learning` mounts
@@ -105,8 +111,8 @@ Pi does not install local extension dependencies on `/reload`: rerun the helper
 when the synced dependency lock changes, or rebuild the image.
 
 The integration is split across **two repos**: this repo owns the installer and
-Docker environment; the Pi config repo owns the skills, agents, extension, and
-npm lock. Sync/push the config and setup changes before recreating a container,
+Docker environment; the Pi config repo owns the skills, direct-tool extension,
+and npm lock. Sync/push the config and setup changes before recreating a container,
 and build with a `PI_SYNC_REF` that includes the toolkit. Older config refs skip
 it. The Docker build runs the toolkit's native `node:test` suite and real render
 smokes when those tests are present:
@@ -115,7 +121,19 @@ smokes when those tests are present:
 bash tests/install_pi_learn.sh  # isolated installer checks; no network or root access
 npm test --prefix ~/.pi/agent/extensions/learn
 PI_LEARN_RENDER_SMOKE=1 npm test --prefix ~/.pi/agent/extensions/learn
+# Full active configuration checks (permissions, resources, timing, undo, socket, learning):
+bash ~/.pi/agent/tests/check.sh
+PI_LEARN_RENDER_SMOKE=1 bash ~/.pi/agent/tests/check.sh
 ```
+
+The smaller config keeps deterministic permissions, automatic config sync, undo/redo,
+Alt+X plus `/abort`, timing annotations, and the existing Neovim workflow. It removes
+subagents, skill toggling, classifier/bypass controls, and custom mode/permission
+composer displays. `map` is explicit-only; `grill-me` and `vis-map` remain available.
+Automatic compaction is enabled and queued follow-ups are delivered together.
+Model preferences, web-access features, authentication, and container refresh
+behavior are unchanged. Historical personal source is kept under the config's
+`retired/` directory, outside discovery; no user history or lesson data is deleted.
 
 ## Neovim + pi
 
@@ -165,7 +183,7 @@ Behaviour worth knowing:
 
 - `-f ignore-size` on the mirror client keeps the split from resizing the window the fullscreen tmux client is using, so the split shows the top-left crop when it is narrower. Both clients are on the same server, so the prefix is shared: copy-mode in the split is `C-b C-b [` while Neovim runs inside tmux, and a plain `C-b [` when it does not.
 - The mirror lives in its own `pi-mirror-<pane id>` session, grouped with the pi session: it shares the windows but keeps an independent current window, so attaching the split never moves your outer client, and closing the split removes the mirror session again. Selecting the pi pane moves the shared window's active pane, which only matters when that window holds several panes. The name is per pi pane, so **two Neovim instances in different directories each get their own mirror**; matching uses tmux window/pane ids (not `0.0` indices, which every session shares), so a second Neovim cannot latch onto the first one's pi.
-- Only the **interactive pi TUI** is a mirror target. A headless pi run in a pane — a subagent (`--mode rpc`), or `pi -p`/`--print` — is ignored, so it is neither mirrored nor counted as a second pi in the directory. Detection is tmux's `#{alternate_on}` (a full-screen TUI owns the alternate screen), plus pi's terminal title for the `--tui-mode regular` case.
+- Only the **interactive pi TUI** is a mirror target. A headless pi run in a pane — a non-TUI process (`--mode rpc`, `pi -p`/`--print`) — is ignored, so it is neither mirrored nor counted as a second pi in the directory. Detection is tmux's `#{alternate_on}` (a full-screen TUI owns the alternate screen), plus pi's terminal title for the `--tui-mode regular` case.
 - The tmux-hosted pi keeps the synced `fullscreen` TUI mode from `~/.pi/agent/settings.json`; the mirror shows that same screen.
 - `carderne/pi-nvim`'s setup enables `autoread` and, while a socket is reachable, runs `checktime` about once a second, so files pi edits reload in Neovim automatically.
 - Typing in the split goes to the same pi, so modified keys such as `Shift+Enter` reach it only when Neovim and the outer terminal/multiplexer forward extended keys (the shipped tmux config enables that for tmux-hosted sessions). `Ctrl+J` always inserts a newline in pi.
@@ -563,10 +581,18 @@ bash tests/run_container.sh
 ## GUI windows / OpenCV `imshow` (Linux and Wayland)
 
 Compose (including `run_container.sh`) forwards the host's `DISPLAY` and mounts
-its X11 socket. On Wayland this uses **XWayland**; native Wayland forwarding is
-not needed. The image includes the common OpenCV/Qt X11 runtime libraries, and
-Compose forces Qt's `xcb` (X11) backend. No privileged mode or GPU passthrough
-is required for basic `imshow` windows.
+its X11 socket. On Wayland this uses **XWayland** for GUI windows. Compose also
+forwards the host runtime directory read-only and passes `WAYLAND_DISPLAY`, so
+terminal apps can use the native Wayland clipboard; the image includes
+`wl-clipboard` (`wl-copy`/`wl-paste`). This is needed on compositors such as
+Hyprland where XWayland clipboard selections may not reach native Wayland apps.
+The image includes the common OpenCV/Qt X11 runtime libraries, and Compose forces
+Qt's `xcb` (X11) backend. No privileged mode or GPU passthrough is required for
+basic `imshow` windows.
+
+This assumes the host exports `XDG_RUNTIME_DIR` and `WAYLAND_DISPLAY` in a
+Wayland session. On X11-only hosts, leave `WAYLAND_DISPLAY` unset; clipboard apps
+will continue using the X11 path.
 
 ### Host setup
 
