@@ -1,5 +1,6 @@
 # Bring up the linux-quick-setup container.
 #
+#   # For direct Compose, first follow README.md's checked socket/GID/workspace setup
 #   docker volume create "${PI_AUTH_VOLUME:-linux-quick-setup-pi-auth}" # once; launcher does this automatically
 #   docker compose up --build                            # build locally + interactive shell
 #   docker compose pull && docker compose up --no-build  # use the published image
@@ -16,7 +17,8 @@
 #
 # GITHUB_TOKEN is only needed when PI_SYNC_REPO points at a private repo.
 #
-# The code you edit is mounted from ${CODE_DIR:-.} at /workspace. The image also
+# Direct Compose requires DOCKER_GID and HOST_WORKSPACE_PATH matching CODE_DIR;
+# see README.md for checked setup. The code you edit is mounted from ${CODE_DIR:-.} at /workspace. The image also
 # ships a linux-quick-setup checkout at /linux-quick-setup (the nvim config lives
 # there, so in-container edits are live and pushable). At every start the
 # entrypoint fast-forwards both the Pi config and that checkout to their origin
@@ -82,9 +84,16 @@ services:
       # LQS_SYNC_REHYDRATE=0 keeps it exactly as baked.
       LQS_SYNC_BRANCH: ${LQS_SYNC_BRANCH:-main}
       LQS_SYNC_REHYDRATE: ${LQS_SYNC_REHYDRATE:-1}
+      HOST_WORKSPACE_PATH: ${HOST_WORKSPACE_PATH:?Set HOST_WORKSPACE_PATH to the absolute host path mounted at /workspace}
     group_add:
-        - "986"
+      - "986"
+      - "${DOCKER_GID:?Set DOCKER_GID to the host Docker socket's numeric group ID}"
     volumes:
+      - type: bind
+        source: ${DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
       - ${CODE_DIR:-.}:/workspace
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
       # Wayland clipboard access (wl-copy/wl-paste); XDG_RUNTIME_DIR is forwarded

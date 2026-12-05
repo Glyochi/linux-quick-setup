@@ -7,6 +7,7 @@ trap 'rm -rf -- "$FIXTURE"' EXIT
 trap 'printf "Auth test failed at line %s\n" "$LINENO" >&2' ERR
 export AUTH_TEST_ROOT="$FIXTURE"
 export AUTH_TEST_LOG="${FIXTURE}/docker.log"
+export AUTH_TEST_ENV_LOG="${FIXTURE}/compose-env.log"
 export TERM=xterm-256color
 unset PI_AUTH_VOLUME PI_AUTH_MIGRATE_FROM BUILD COMPOSE_FILE SERVICE
 mkdir -p "${FIXTURE}/bin" "${FIXTURE}/volumes" "${FIXTURE}/code with spaces"
@@ -26,6 +27,7 @@ case "$1 $2" in
 	'volume inspect') [[ -d "${AUTH_TEST_ROOT}/volumes/$3" ]] ;;
 	'compose -f')
 		[[ "$4" == -p ]]
+		printf 'DOCKER_GID=%s CODE_DIR=%s HOST_WORKSPACE_PATH=%s\\n' "$DOCKER_GID" "$CODE_DIR" "$HOST_WORKSPACE_PATH" >> "$AUTH_TEST_ENV_LOG"
 		shift 5
 		case "$1" in
 			config)
@@ -55,6 +57,13 @@ esac
 MOCK
 chmod +x "${FIXTURE}/bin/docker"
 export PATH="${FIXTURE}/bin:${PATH}"
+export DOCKER_SOCKET="${FIXTURE}/docker.sock"
+python3 - "$DOCKER_SOCKET" <<'PY'
+import socket, sys
+sock = socket.socket(socket.AF_UNIX)
+sock.bind(sys.argv[1])
+sock.close()
+PY
 
 launch(){
 	(cd "$REPO_DIR" && bash run_container.sh "${FIXTURE}/code with spaces" "$@") > "${FIXTURE}/launcher.log" 2>&1
@@ -113,6 +122,45 @@ PI_AUTH_VOLUME=another_pi-auth PI_AUTH_MIGRATE_FROM=another_pi-auth launch reuse
 ! grep -q '^run ' "$AUTH_TEST_LOG"
 PI_AUTH_MIGRATE_FROM=none launch legacy
 ! grep -q '^run ' "$AUTH_TEST_LOG"
+
+# Launcher derives socket GID and forwards the canonical workspace path.
+[[ "$(stat -c '%g' "$DOCKER_SOCKET")" =~ ^[0-9]+$ ]]
+grep -q "DOCKER_GID=$(stat -c '%g' "$DOCKER_SOCKET") CODE_DIR=${FIXTURE}/code with spaces HOST_WORKSPACE_PATH=${FIXTURE}/code with spaces" "$AUTH_TEST_ENV_LOG"
+
+# Socket preflight rejects missing/non-sockets and stat failures before Compose.
+: > "$AUTH_TEST_LOG"
+if DOCKER_SOCKET="${FIXTURE}/missing.sock" launch no-socket; then exit 1; fi
+[[ ! -s "$AUTH_TEST_LOG" ]]
+printf 'not a socket' > "${FIXTURE}/regular-file"
+if DOCKER_SOCKET="${FIXTURE}/regular-file" launch regular-file; then exit 1; fi
+[[ ! -s "$AUTH_TEST_LOG" ]]
+mkdir -p "${FIXTURE}/stat-bin"
+cat > "${FIXTURE}/stat-bin/stat" <<'MOCK'
+#!/usr/bin/env bash
+exit 1
+MOCK
+chmod +x "${FIXTURE}/stat-bin/stat"
+if PATH="${FIXTURE}/stat-bin:${PATH}" launch stat-failure; then exit 1; fi
+[[ ! -s "$AUTH_TEST_LOG" ]]
+cat > "${FIXTURE}/stat-bin/stat" <<'MOCK'
+#!/usr/bin/env bash
+printf 'not-numeric\\n'
+MOCK
+chmod +x "${FIXTURE}/stat-bin/stat"
+if PATH="${FIXTURE}/stat-bin:${PATH}" launch nonnumeric-gid; then exit 1; fi
+[[ ! -s "$AUTH_TEST_LOG" ]]
+# A socket symlink must use the target's GID (-L), not the link's metadata.
+ln -s "$DOCKER_SOCKET" "${FIXTURE}/docker-link.sock"
+cat > "${FIXTURE}/stat-bin/stat" <<'MOCK'
+#!/usr/bin/env bash
+[[ "$1" == -Lc ]]
+printf '43210\n'
+MOCK
+chmod +x "${FIXTURE}/stat-bin/stat"
+: > "$AUTH_TEST_LOG"
+: > "$AUTH_TEST_ENV_LOG"
+PATH="${FIXTURE}/stat-bin:${PATH}" DOCKER_SOCKET="${FIXTURE}/docker-link.sock" launch symlink-socket
+grep -q '^DOCKER_GID=43210 ' "$AUTH_TEST_ENV_LOG"
 
 # Fail closed on invalid/missing sources, invalid names and Docker failures.
 : > "$AUTH_TEST_LOG"
@@ -195,6 +243,9 @@ const volumes = yaml.split('\nvolumes:\n')[1].split('\n# Only used')[0];
 assert.match(volumes, /^  pi-sessions:\n  pi-state:\n  pi-auth:\n/);
 assert.match(volumes, /name: \$\{PI_AUTH_VOLUME:-linux-quick-setup-pi-auth\}/);
 assert.match(volumes, /external: true/);
+assert.match(yaml, /HOST_WORKSPACE_PATH: \$\{HOST_WORKSPACE_PATH:\?Set HOST_WORKSPACE_PATH/);
+assert.match(yaml, /source: \$\{DOCKER_SOCKET:-\/var\/run\/docker\.sock\}/);
+assert.match(yaml, /- \$\{CODE_DIR:-\.\}:\/workspace/);
 for (const [name, directory] of [['pi-auth', 'auth'], ['pi-sessions', 'sessions'], ['pi-state', 'state']]) {
   assert.ok(yaml.includes(`- ${name}:/home/dev/.pi/agent/${directory}`));
 }

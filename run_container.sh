@@ -37,6 +37,17 @@ if ! command -v docker >/dev/null 2>&1; then
 	exit 1
 fi
 
+DOCKER_SOCKET="${DOCKER_SOCKET:-/var/run/docker.sock}"
+if [[ ! -S "$DOCKER_SOCKET" ]]; then
+	print_error "Docker socket '${DOCKER_SOCKET}' is missing or is not a socket. A rootful Linux Docker Engine is required.\n"
+	exit 1
+fi
+if ! docker_gid="$(stat -Lc '%g' -- "$DOCKER_SOCKET")" || [[ ! "$docker_gid" =~ ^[0-9]+$ ]]; then
+	print_error "Cannot determine a numeric group ID for Docker socket '${DOCKER_SOCKET}'.\n"
+	exit 1
+fi
+export DOCKER_GID="$docker_gid"
+
 if [[ ! -f "$COMPOSE_FILE" ]]; then
 	print_error "compose file '${COMPOSE_FILE}' not found. Set COMPOSE_FILE to the docker-compose.yaml to use.\n"
 	exit 1
@@ -62,7 +73,7 @@ if [[ ! "$CONTAINER_NAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
 	print_error "Invalid container name '${CONTAINER_NAME}'. Use a name starting with a letter or digit, followed by letters, digits, underscores, dots or hyphens.\n"
 	exit 1
 fi
-export CODE_DIR CONTAINER_NAME
+export CODE_DIR HOST_WORKSPACE_PATH="$CODE_DIR" CONTAINER_NAME DOCKER_SOCKET
 # Compose project names are lowercase and cannot contain dots. Add a checksum
 # when normalizing an explicit name so e.g. Foo/foo or a.b/a_b stay distinct.
 project_name="${CONTAINER_NAME,,}"

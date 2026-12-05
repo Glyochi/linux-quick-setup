@@ -325,10 +325,12 @@ token) and never pushes:
 ```bash
 docker run --rm -it \
   -v "$PWD:/workspace" \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  --group-add "$(stat -Lc '%g' /var/run/docker.sock)" \
   linux-quick-setup:latest
 ```
 
-Use `nvim`, `pi`, `tmux`, and GitHub CLI (`gh`) inside the container. System pip is
+Use `nvim`, `pi`, `tmux`, `uv`/`uvx`, GitHub CLI (`gh`), and Docker CLI/buildx inside the container. `uv`/`uvx` are copied system-wide from Astral's official image (`latest` at build time). The image installs the current Docker CE CLI and Buildx plugin from Docker's official Debian repository (not the daemon); apt selects current repository versions at image build time. System pip is
 configured with `break-system-packages = true` in `/etc/pip.conf`. Add
 `-e GITHUB_TOKEN` only for a private repo, or set `PI_SYNC_REHYDRATE=0` (Pi config)
 or `LQS_SYNC_REHYDRATE=0` (`/linux-quick-setup`) to skip either fetch.
@@ -359,6 +361,7 @@ an identity:
 
 ```bash
 docker volume create linux-quick-setup-pi-auth  # once; run_container.sh does this automatically
+# First run the checked direct-Compose environment setup in the Compose section below.
 docker compose run --rm -it \
   -e GITHUB_TOKEN -e GIT_USER_NAME="You" -e GIT_USER_EMAIL=you@example.com dev bash -l
 # inside the container:
@@ -410,10 +413,15 @@ GHCR packages start private even for a public repo, so make it public once:
 
 ```bash
 docker pull ghcr.io/glyochi/linux-quick-setup:latest
-docker run --rm -it -v "$PWD:/workspace" ghcr.io/glyochi/linux-quick-setup:latest
+docker run --rm -it \
+  -v "$PWD:/workspace" -v /var/run/docker.sock:/var/run/docker.sock \
+  --group-add "$(stat -Lc '%g' /var/run/docker.sock)" \
+  ghcr.io/glyochi/linux-quick-setup:latest
 ```
 
-With Compose, pull the published image instead of building locally:
+With Compose, pull the published image instead of building locally. First run
+the checked direct-Compose environment setup in the Docker Compose section below,
+then create the external auth volume (or use `run_container.sh`, which prepares it):
 
 ```bash
 docker volume create linux-quick-setup-pi-auth  # once; external auth volume
@@ -435,11 +443,11 @@ bash run_container.sh /projects/app myapp nvim         # one-off command
 bash run_container.sh /projects/app '' tmux new -As main # default name + command
 ```
 
-For a fresh setup it is the equivalent of (the launcher also migrates old logins):
+For a fresh setup it is the equivalent of the checked direct-Compose setup in the Docker Compose section below (the launcher also migrates old logins). Set `CODE_DIR` and `HOST_WORKSPACE_PATH` to the same absolute project directory before these commands:
 
 ```bash
 docker volume create linux-quick-setup-pi-auth
-CONTAINER_NAME=mytool CODE_DIR=/path/to/mytool docker compose -p mytool up -d
+CONTAINER_NAME=mytool CODE_DIR=/path/to/mytool HOST_WORKSPACE_PATH=/path/to/mytool docker compose -p mytool up -d
 docker compose -p mytool exec dev bash -l
 ```
 
@@ -503,10 +511,46 @@ first (the launcher creates it automatically):
 
 ```bash
 docker volume create linux-quick-setup-pi-auth  # once; safe to repeat
+DOCKER_SOCKET="${DOCKER_SOCKET:-/var/run/docker.sock}"
+if [[ ! -S "$DOCKER_SOCKET" ]]; then echo "Missing Docker socket: $DOCKER_SOCKET" >&2; exit 1; fi
+DOCKER_GID="$(stat -Lc '%g' -- "$DOCKER_SOCKET")" || exit 1
+if [[ ! "$DOCKER_GID" =~ ^[0-9]+$ ]]; then echo "Invalid socket GID: $DOCKER_GID" >&2; exit 1; fi
+export DOCKER_GID DOCKER_SOCKET
+export CODE_DIR="$(pwd -P)" HOST_WORKSPACE_PATH="$(pwd -P)"
 docker compose up --build
 # one-off:
 docker compose run --rm dev nvim
 ```
+
+The Linux launcher checks that `/var/run/docker.sock` is a socket and derives
+its numeric group ID automatically. Direct Compose users must run the checked
+setup above (or equivalent), and set `CODE_DIR` and absolute `HOST_WORKSPACE_PATH`
+to the same existing host directory mounted at `/workspace`. In `.env`, configure
+these values explicitly; the shell setup above will override them. Keep your
+existing `PI_AUTH_VOLUME` `.env` setting unchanged; create that external volume's
+selected name before direct Compose use.
+This defaults to the conventional rootful Linux socket. Direct Compose can use a
+custom socket path by setting `DOCKER_SOCKET` to that socket before the checked
+setup. Rootless Docker/Desktop/remote engines need configuration-specific socket
+and permissions and are not otherwise covered.
+The socket grants the container control of the host Docker Engine; treat it like
+host-level access. The image contains no daemon, and Compose never starts one.
+
+Inside the container, the CLI uses the host engine:
+
+```bash
+docker image ls
+docker pull alpine:latest
+docker buildx build --load -t example:dev /workspace
+docker run --rm alpine:latest echo hello   # attached stdout/stderr
+```
+
+`/workspace` build contexts are sent from the inner container's filesystem to
+BuildKit. In contrast, sibling-container bind-mount sources are resolved by the
+host daemon: use the corresponding host path (`HOST_WORKSPACE_PATH`), not
+`/workspace`, e.g. `docker run --rm -v "$HOST_WORKSPACE_PATH:/src" alpine:latest ls /src`.
+Use `--load` with buildx when a non-default builder would otherwise keep its
+result only in the builder cache. `docker logs -f <container>` streams logs.
 
 Override `CODE_DIR`, `BASE_IMAGE`, `IMAGE_TAG`, `TMUX_VERSION`, `PI_SYNC_REF`,
 `DEV_UID`/`DEV_GID`, `PI_SYNC_REHYDRATE`, `LQS_SYNC_BRANCH`, or
